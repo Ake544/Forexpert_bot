@@ -63,6 +63,7 @@ def compute_ml_vwap(
     band2_multiplier: float = 3.0,
     session_tz: str = "UTC",
     session_start_hour: float = 0.0,
+    anchor: str = "1D",
 ) -> MlVwapResult:
     """Port of the CryptoSea ML VWAP indicator.
 
@@ -79,13 +80,16 @@ def compute_ml_vwap(
         band2_multiplier: Band 2 multiplier (plotted only).
         session_tz: IANA time zone whose day is the VWAP session (default UTC).
         session_start_hour: Local hour at which the session day starts.
+        anchor: VWAP session width: ``1D`` (default), ``1W`` or ``1M``. A
+            weekly/monthly anchor keeps the level distinct from the close on a
+            daily chart.
     """
     if window <= 1:
         raise ValueError("window must be > 1")
     if forecast < 0:
         raise ValueError("forecast must be >= 0")
 
-    vwap = session_vwap(close, volume, session_tz, session_start_hour)
+    vwap = session_vwap(close, volume, session_tz, session_start_hour, anchor)
     ml_base = sma(close, window)
     ml_adjusted = ml_base + sigma * (vwap - ml_base)
     ml_output = ml_adjusted.shift(forecast)

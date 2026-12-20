@@ -13,9 +13,11 @@ is green" is ambiguous. Three readings are supported, selected by
                      (Pine lines 239 / 448 / 682).
     slow_direction   Trend Bar colour with "MA Direction - Slow MA" selected:
                      slow_ma[t] > slow_ma[t-1] (Pine line 247 / 553).
-    three_meters     The script's own "All 3 Trend Meters align" state:
-                     RSI(5) > 50 AND RSI(13) > 50 AND fast MACD histogram > 0
-                     with defaults 8/21/5 (Pine lines 317 / 401 / 433 / 494).
+    three_meters_ma   All three Trend Meters align: MA crossover AND RSI(13) > 50
+                      AND RSI(5) > 50 (Pine lines 317 / 401 / 433 / 494).
+    three_meters      The script's own "All 3 Trend Meters align" state:
+                      RSI(5) > 50 AND RSI(13) > 50 AND fast MACD histogram > 0
+                      with defaults 8/21/5 (Pine lines 317 / 401 / 433 / 494).
 
 The script's Wave Trend, Heikin-Ashi trend candles, Top Dog DAD, MACD 12/26/9,
 RSI-signal-line and the background fills are NOT part of any supported mode.
@@ -54,8 +56,25 @@ def compute_trend_meter(
         slow_type/slow_length: Slow MA inputs of Trend Bar 1 (Pine lines 197-198).
     """
     normalized = mode.strip().lower()
-    if normalized not in {"crossover", "slow_direction", "three_meters"}:
+    if normalized not in {
+        "crossover",
+        "slow_direction",
+        "three_meters",
+        "three_meters_ma",
+    }:
         raise ValueError(f"Unsupported trend meter mode: {mode!r}")
+
+    if normalized == "three_meters_ma":
+        # Pine "All 3 Trend Meters align": MA crossover AND RSI(13) > 50 AND RSI(5) > 50.
+        fast = moving_average(close, fast_length, fast_type)
+        slow = moving_average(close, slow_length, slow_type)
+        aligned = (
+            (fast > slow) & (rsi(close, 5) > 50) & (rsi(close, 13) > 50)
+        )
+        ready = fast.notna() & slow.notna() & rsi(close, 13).notna()
+        return TrendMeterResult(
+            fast=fast, slow=slow, is_bull=aligned.where(ready), mode=normalized
+        )
 
     if normalized == "three_meters":
         fast_ema = ema(close, 8)

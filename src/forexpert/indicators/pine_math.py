@@ -180,14 +180,22 @@ def rsi(source: Series, length: int) -> Series:
 
 
 def _session_ids(
-    index: pd.Index, session_tz: str = "UTC", session_start_hour: float = 0.0
+    index: pd.Index,
+    session_tz: str = "UTC",
+    session_start_hour: float = 0.0,
+    anchor: str = "1D",
 ) -> Series | None:
-    """Group a bar index into session days, or None when it carries no dates.
+    """Group a bar index into VWAP sessions, or None when it carries no dates.
 
     A bar belongs to the session whose start is the previous ``session_start_hour``
     local midnight in ``session_tz``. Defaults (UTC / hour 0) are plain UTC
     calendar days. Using an IANA ``session_tz`` keeps the boundary aligned across
     daylight-saving changes, which a fixed UTC offset cannot.
+
+    ``anchor`` widens the session: ``1D`` (default, Pine's ``timeframe.change``),
+    ``1W`` (ISO weeks) or ``1M`` (calendar months). A weekly/monthly anchor is
+    what makes a VWAP usable on a daily chart, where a 1D anchor degenerates to
+    the close.
     """
     if not isinstance(index, pd.DatetimeIndex):
         return None
@@ -195,6 +203,19 @@ def _session_ids(
     local = aware.tz_convert(session_tz)
     start_hour = float(session_start_hour) % 24.0
     shifted = local - pd.Timedelta(start_hour, unit="h") if start_hour else local
+
+    mode = str(anchor or "1D").upper()
+    if mode == "1W":
+        iso = shifted.isocalendar()
+        return pd.Series(
+            iso["year"].astype(str) + "-W" + iso["week"].astype(str), index=index
+        )
+    if mode == "1M":
+        return pd.Series(shifted.strftime("%Y-%m"), index=index)
+    if mode != "1D":
+        raise ValueError(
+            f"Unsupported VWAP anchor: {anchor!r} (expected '1D', '1W' or '1M')"
+        )
     return pd.Series(shifted.normalize(), index=index)
 
 
@@ -203,8 +224,9 @@ def session_vwap(
     volume: Series,
     session_tz: str = "UTC",
     session_start_hour: float = 0.0,
+    anchor: str = "1D",
 ) -> Series:
-    """``ta.vwap(source)`` with no anchor: the daily session VWAP.
+    """``ta.vwap(source)`` with no anchor: the session VWAP.
 
     Pine's default anchor is ``timeframe.change("1D")``: the volume and
     price*volume sums are reset at the first bar of each trading day on the
@@ -218,9 +240,12 @@ def session_vwap(
     17:00 ``America/New_York``. An index without datetime information has no
     session boundaries, so the whole series counts as one session instead of
     guessing.
+
+    ``anchor`` widens the session to ``1W`` or ``1M`` so a daily chart gets a
+    VWAP that is not just the close.
     """
     s, v = _as_float_series(source), _as_float_series(volume)
-    sessions = _session_ids(s.index, session_tz, session_start_hour)
+    sessions = _session_ids(s.index, session_tz, session_start_hour, anchor)
     weighted = s * v
     if sessions is None:
         cumulative_volume = v.cumsum()

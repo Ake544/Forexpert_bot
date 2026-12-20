@@ -19,8 +19,8 @@ Modelling rules (kept conservative on purpose):
   market at the last close) or `timeout` (if `max_hold_bars` elapsed), never
   silently dropped — an unprofitable strategy must not look good because its
   losers never closed.
-* No spread, slippage, swap or commission is modelled: results are price-level
-  results, not broker statements.
+* Trading costs are opt-in via `CostModel`. At the default zero they are not
+  modelled and results stay price-level; set them to see what the broker takes.
 """
 from __future__ import annotations
 
@@ -38,6 +38,31 @@ from ..strategy.state import TradeSignal
 DEFAULT_MAX_HOLD_BARS = 100
 
 OUTCOMES = ("tp", "sl", "timeout", "open")
+
+
+@dataclass(frozen=True)
+class CostModel:
+    """Round-turn trading costs, in price units and in R.
+
+    The spread is **total**: half is charged on the entry fill and half on the
+    exit fill, so `per_fill` is what each side actually gives up. Slippage is
+    charged on every fill on top of the spread. Commission is converted to R
+    against the money risked on one lot (`stop_distance * contract_size`).
+    """
+
+    spread: float = 0.0
+    slippage: float = 0.0
+    commission_per_lot: float = 0.0
+    contract_size: float = 100_000.0
+
+    @property
+    def per_fill(self) -> float:
+        return self.spread / 2.0 + self.slippage
+
+    def commission_r(self, stop_distance: float) -> float:
+        if stop_distance <= 0 or self.contract_size <= 0:
+            return 0.0
+        return self.commission_per_lot / (stop_distance * self.contract_size)
 
 
 @dataclass(frozen=True)
@@ -136,19 +161,18 @@ def collect_signals(
 ) -> list[TradeSignal]:
     """Run the live pipeline over history and return every signal it produced."""
     indicators = compute_indicators(
-        frame, symbol.params, touch_line=config.strategy.touch_line
+        frame, symbol.params, touch_line=symbol.strategy.touch_line
     )
     machines = [
         StrategyMachine(
             symbol=symbol.symbol,
             timeframe=symbol.timeframe,
             direction=direction,  # type: ignore[arg-type]
-            params=config.strategy,
+            params=symbol.strategy,
             risk=config.risk,
-            state=None,
             atr_params=symbol.params.atr,
         )
-        for direction in ("buy", "sell")
+        for direction in symbol.strategy.machines()
     ]
     signals: list[TradeSignal] = []
     for bar in iter_bar_inputs(indicators):
@@ -164,8 +188,10 @@ def simulate_trade(
     signal: TradeSignal,
     frame: pd.DataFrame,
     max_hold_bars: int = DEFAULT_MAX_HOLD_BARS,
+    costs: CostModel | None = None,
 ) -> SimulatedTrade:
     """Walk the bars after the signal until SL/TP hits or the data runs out."""
+    costs = costs or CostModel()
     entry_time = pd.Timestamp(signal.bar_time)
     positions = frame.index.get_indexer([entry_time], method="pad")
     position = int(positions[0]) if len(positions) else -1
@@ -187,6 +213,8 @@ def simulate_trade(
     take_profit = float(signal.take_profit)
     distance = float(signal.sl_distance) or abs(entry - stop_loss)
     is_buy = signal.direction == "buy"
+    sign = 1.0 if is_buy else -1.0
+    entry_fill = entry + sign * costs.per_fill
     last_close = float(frame["close"].iloc[-1])
 
     exit_bar: pd.Timestamp | None = None
@@ -220,13 +248,14 @@ def simulate_trade(
     if exit_price is None:
         exit_price = last_close
 
-    signed = (exit_price - entry) if is_buy else (entry - exit_price)
-    r_multiple = signed / distance if distance else 0.0
+    exit_fill = exit_price - sign * costs.per_fill
+    signed = (exit_fill - entry_fill) if is_buy else (entry_fill - exit_fill)
+    r_multiple = (signed / distance if distance else 0.0) - costs.commission_r(distance)
     return SimulatedTrade(
         signal=signal,
         entry_bar=pd.Timestamp(entry_bar),
         exit_bar=pd.Timestamp(exit_bar) if exit_bar is not None else None,
-        exit_price=float(exit_price),
+        exit_price=float(exit_fill),
         outcome=outcome,
         bars_held=bars_held,
         r_multiple=float(r_multiple),
@@ -238,10 +267,24 @@ def run_backtest(
     symbol: SymbolConfig,
     config: AppConfig,
     max_hold_bars: int = DEFAULT_MAX_HOLD_BARS,
+    costs: CostModel | None = None,
+    start: pd.Timestamp | None = None,
+    end: pd.Timestamp | None = None,
 ) -> BacktestResult:
-    """Collect signals from `frame`, then simulate each one forward."""
+    """Collect signals from `frame`, then simulate each one forward.
+
+    `start`/`end` filter the *signals* (not the candles), so the indicators still
+    get their warm-up bars before the window while only trades inside the window
+    are reported.
+    """
     signals = collect_signals(frame, symbol, config)
-    trades = [simulate_trade(signal, frame, max_hold_bars) for signal in signals]
+    if start is not None:
+        signals = [s for s in signals if pd.Timestamp(s.bar_time) >= start]
+    if end is not None:
+        signals = [s for s in signals if pd.Timestamp(s.bar_time) <= end]
+    trades = [
+        simulate_trade(signal, frame, max_hold_bars, costs) for signal in signals
+    ]
     return BacktestResult(
         symbol=symbol.symbol,
         timeframe=symbol.timeframe,

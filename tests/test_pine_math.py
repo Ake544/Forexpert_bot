@@ -139,6 +139,33 @@ def test_session_vwap_shifted_hour_classifies_overnight_bars() -> None:
     assert result.iloc[1] == pytest.approx(20.0)
 
 
+def test_session_vwap_weekly_anchor_resets_at_the_iso_week() -> None:
+    # Friday 2024-01-05 and Monday 2024-01-08 are in different ISO weeks.
+    index = pd.to_datetime(["2024-01-05 00:00", "2024-01-08 00:00"], utc=True)
+    source = pd.Series([10.0, 20.0], index=index)
+    volume = pd.Series([1.0, 1.0], index=index)
+
+    daily = pm.session_vwap(source, volume)
+    weekly = pm.session_vwap(source, volume, anchor="1W")
+
+    assert daily.iloc[0] == pytest.approx(10.0)
+    assert weekly.iloc[0] == pytest.approx(10.0)
+    assert weekly.iloc[1] == pytest.approx(20.0)  # new week resets
+
+
+def test_session_vwap_weekly_anchor_averages_inside_the_week() -> None:
+    index = pd.to_datetime(["2024-01-02 00:00", "2024-01-03 00:00"], utc=True)
+    source = pd.Series([10.0, 30.0], index=index)
+    volume = pd.Series([1.0, 1.0], index=index)
+    result = pm.session_vwap(source, volume, anchor="1W")
+    assert result.iloc[1] == pytest.approx(20.0)
+
+
+def test_session_vwap_rejects_an_unknown_anchor() -> None:
+    with pytest.raises(ValueError):
+        pm.session_vwap(series([1.0, 2.0]), series([1.0, 1.0]), anchor="3D")
+
+
 def test_truncate_toward_zero_for_both_signs() -> None:
     assert pm.truncate(0.0123456789, 5) == pytest.approx(0.01234)
     assert pm.truncate(-0.0123456789, 5) == pytest.approx(-0.01234)

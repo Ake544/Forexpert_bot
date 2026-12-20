@@ -95,11 +95,21 @@ class StrategyMachine:
         return self._beyond(bar.open, bar.level) and self._beyond(bar.close, bar.level)
 
     def _trend_filter_ok(self, bar: BarInput) -> bool:
-        return bar.vwap_bull is True and bar.trend_bull is True
+        """VWAP and Trend Meter must agree with the traded direction.
+
+        ``vwap_bull``/``trend_bull`` are tri-state (True = bullish, False =
+        bearish, None = warming up). A sell needs the bearish state; reusing the
+        bullish test for sells would make them counter-trend.
+        """
+        if self.direction == "buy":
+            return bar.vwap_bull is True and bar.trend_bull is True
+        return bar.vwap_bull is False and bar.trend_bull is False
 
     def _confirmation(self, bar: BarInput) -> tuple[str, ...]:
         fired: list[str] = []
-        if bar.vslrt_bull is True:
+        if (bar.vslrt_bull is True and self.direction == "buy") or (
+            bar.vslrt_bull is False and self.direction == "sell"
+        ):
             fired.append("VSLRT")
         if self.direction == "buy" and bar.kro_bottom_touch is True:
             fired.append("KRO")

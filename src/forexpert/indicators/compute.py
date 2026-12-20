@@ -14,6 +14,7 @@ import pandas as pd
 
 from ..settings import IndicatorParams
 from .atr_nnfx import AtrResult, compute_atr
+from .kro import KroResult, compute_kro
 from .ml_vwap import MlVwapResult, compute_ml_vwap
 from .pine_math import truncate
 from .trend_meter import TrendMeterResult, compute_trend_meter
@@ -68,25 +69,28 @@ class IndicatorFrame:
         return self.ml_vwap.level(self.touch_line)
 
     touch_line: str = "vwap"
+    kro: KroResult | None = None
 
     def level_frame(self) -> pd.DataFrame:
         """The columns the state machine reads, with stable names."""
         level = self.reference_level
-        return pd.DataFrame(
-            {
-                "open": self.candles["open"],
-                "high": self.candles["high"],
-                "low": self.candles["low"],
-                "close": self.candles["close"],
-                "level": level,
-                "vwap_bull": self.ml_vwap.is_bull,
-                "trend_bull": self.trend_meter.is_bull,
-                "vslrt_bull": self.vslrt.is_bull,
-                "vslrt_long_line": self.vslrt.long_line,
-                "atr": self.atr.atr,
-            },
-            index=self.candles.index,
-        )
+        data = {
+            "open": self.candles["open"],
+            "high": self.candles["high"],
+            "low": self.candles["low"],
+            "close": self.candles["close"],
+            "level": level,
+            "vwap_bull": self.ml_vwap.is_bull,
+            "trend_bull": self.trend_meter.is_bull,
+            "vslrt_bull": self.vslrt.is_bull,
+            "vslrt_long_line": self.vslrt.long_line,
+            "atr": self.atr.atr,
+            "kro_bottom_touch": (
+                self.kro.lower_touch if self.kro else float("nan")
+            ),
+            "kro_top_touch": self.kro.upper_touch if self.kro else float("nan"),
+        }
+        return pd.DataFrame(data, index=self.candles.index)
 
 
 @dataclass(frozen=True)
@@ -115,10 +119,18 @@ def compute_indicators(
 ) -> IndicatorFrame:
     """Run all ported indicators over a validated closed-candle frame."""
     validate_candles(frame)
+    kro = None
     if params.kro.enabled:
-        from .kro import kro_confirmation
-
-        kro_confirmation()
+        kro = compute_kro(
+            high=frame["high"],
+            low=frame["low"],
+            close=frame["close"],
+            bandwidth=params.kro.bandwidth,
+            width=params.kro.width,
+            sd_lookback=params.kro.sd_lookback,
+            sd_mult=params.kro.sd_extreme,
+            mintick=params.kro.mintick,
+        )
 
     ml = compute_ml_vwap(
         close=frame["close"],
@@ -130,6 +142,7 @@ def compute_indicators(
         band2_multiplier=params.ml_vwap.band2_multiplier,
         session_tz=params.ml_vwap.session_tz,
         session_start_hour=params.ml_vwap.session_start_hour,
+        anchor=params.ml_vwap.anchor,
     )
     trend = compute_trend_meter(
         close=frame["close"],
@@ -159,6 +172,7 @@ def compute_indicators(
         vslrt=vslrt,
         atr=atr,
         touch_line=touch_line,
+        kro=kro,
     )
 
 

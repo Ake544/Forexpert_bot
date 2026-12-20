@@ -4,6 +4,7 @@ from __future__ import annotations
 from .engine import (
     DEFAULT_MAX_HOLD_BARS,
     BacktestResult,
+    CostModel,
     SimulatedTrade,
     aggregate,
     collect_signals,
@@ -14,6 +15,7 @@ from .engine import (
 __all__ = [
     "DEFAULT_MAX_HOLD_BARS",
     "BacktestResult",
+    "CostModel",
     "SimulatedTrade",
     "aggregate",
     "collect_signals",

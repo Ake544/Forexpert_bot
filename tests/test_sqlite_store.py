@@ -57,6 +57,13 @@ def test_load_limit_returns_the_newest_bars(store: SqliteStore) -> None:
     assert loaded.index.is_monotonic_increasing
 
 
+def test_oldest_candle_time_tracks_the_first_stored_bar(store: SqliteStore) -> None:
+    assert store.oldest_candle_time("EURUSD", "4h") is None
+    store.upsert_candles("EURUSD", "4h", candle_frame(5))
+    assert store.oldest_candle_time("EURUSD", "4h") == pd.Timestamp("2024-01-01T00:00:00Z")
+    assert store.oldest_candle_time("EURUSD", "1d") is None
+
+
 def test_symbols_and_timeframes_do_not_mix(store: SqliteStore) -> None:
     store.upsert_candles("EURUSD", "4h", candle_frame(3))
     store.upsert_candles("EURUSD", "1d", candle_frame(3))
@@ -124,6 +131,9 @@ def test_in_memory_store_matches_the_sqlite_semantics() -> None:
     assert store.load_state("k") == {"a": 1}
     assert store.has_signal("id1")
     assert store.last_processed_time("EURUSD", "4h") == BASE
+    assert store.oldest_candle_time("EURUSD", "4h") is None
+    store.upsert_candles("EURUSD", "4h", candle_frame(2))
+    assert store.oldest_candle_time("EURUSD", "4h") == BASE
 
 
 def test_epoch_conversion_is_utc() -> None:

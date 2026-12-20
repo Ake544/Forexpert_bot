@@ -7,6 +7,7 @@ runtime:
   log_level: INFO
   log_format: "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
   db_path: data/forexpert.sqlite
+  lock_path: data/forexpert.lock  # single-instance guard for `forexpert run`
   log_file: logs/forexpert.log    # rotating log; leave commented/blank for console only
   log_max_bytes: 5000000
   log_backup_count: 5
@@ -82,6 +83,7 @@ profiles:
       sigma: 0.1
       band1_multiplier: 2.0
       band2_multiplier: 3.0
+      anchor: 1D                # 1D (Pine default) | 1W | 1M; 1W/1M for daily charts
     trend_meter:
       mode: crossover            # crossover | slow_direction | three_meters
       fast_type: EMA
@@ -91,19 +93,19 @@ profiles:
     vslrt:
       short_length: 20
       long_length: 64
-    kro:
-      enabled: false             # BLOCKED: imported QuantraSystems library not ported yet
-      bandwidth: 300
-      width: 2.0
-      sd_lookback: 150
-      sd_extreme: 3.0
-      mintick: 0.01
     atr:
       length: 14
       smoothing: RMA
       tp_multiplier: 2.25
       sl_multiplier: 1.5
       decimals: 5
+    kro:
+      enabled: true            # VSLRT OR KRO confirmation
+      bandwidth: 300           # strategy spec (Pine library default is 45)
+      width: 2.0
+      sd_lookback: 150
+      sd_extreme: 3.0
+      mintick: 0.01
 
   # Variants that appear in trading strategy.docx. Disabled by default because the
   # confirmed strategy uses ML window 300 everywhere; enable per symbol as needed.
@@ -121,27 +123,32 @@ profiles:
 # Symbols under monitoring
 # (symbol, timeframe) pairs transcribed from trading strategy.docx
 # ---------------------------------------------------------------------------
+# Any `strategy:` key can be overridden for one pair, merged over the global
+# `strategy:` section. The doc's "VWAP w ML" variants touch the shifted line:
+#   - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default,
+#      strategy: {touch_line: ml_output}}
+# ---------------------------------------------------------------------------
 symbols:
   # The 1D entries are DISABLED: the ML-VWAP VWAP is session-anchored, so on a
-  # daily bar it IS the close and the "close beyond the level" candle can never
-  # form (verified: 0 signals over 3344 daily bars, and ml_output only yields 7
-  # in 9 years). The strategy is intraday-only; re-enable only with a different
-  # level/anchoring. See arch.md "Open".
+  # daily bar a 1D anchor IS the close and the "close beyond the level" candle can
+  # never form. The docx 1D rows need `ml_vwap.anchor: 1M` (monthly): AUDNZD 1D
+  # then reproduces 50.7% vs the doc's 53%. See arch.md "Open".
   - {symbol: NZDCAD, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: CHFJPY, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: CHFJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
   - {symbol: EURCHF, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: GBPJPY, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: GBPJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
   - {symbol: CADJPY, timeframe: 1d, provider: mt5, profile: default, enabled: false}
+  - {symbol: CADJPY, timeframe: 4h, provider: mt5, profile: default, enabled: true}
   - {symbol: AUDCHF, timeframe: 1d, provider: mt5, profile: tm_sma200, enabled: false}
-  - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
   - {symbol: BTCUSDT, timeframe: 4h, provider: binance, profile: default, enabled: true}
-  - {symbol: EURNZD, timeframe: 4h, provider: mt5, profile: default, enabled: true}
-  - {symbol: CADCHF, timeframe: 4h, provider: mt5, profile: default, enabled: true}
-  - {symbol: AUDCAD, timeframe: 4h, provider: mt5, profile: default, enabled: true}
-  - {symbol: AUDEUR, timeframe: 4h, provider: mt5, profile: default, enabled: true}
-  - {symbol: AUDJPY, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: EURNZD, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
+  - {symbol: CADCHF, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
+  - {symbol: AUDCAD, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
+  - {symbol: AUDEUR, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
+  - {symbol: AUDJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
   - {symbol: AUDNZD, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: EURCAD, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: EURCAD, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: GBPCAD, timeframe: 1d, provider: mt5, profile: default, enabled: false}
   - {symbol: AUDEUR, timeframe: 1d, provider: mt5, profile: default, enabled: false}
   - {symbol: AUDJPY, timeframe: 1d, provider: mt5, profile: default, enabled: false}
@@ -152,11 +159,11 @@ symbols:
 strategy:
   touch_line: vwap              # vwap = anchored VWAP line | ml_output = shifted ML line
   touch_definition: wick         # wick = low <= level <= high | close = close <= level
-  expiry_bars: 10                # setup dies after N bars beyond candle 2
+  expiry_bars: 20                # setup dies after N bars beyond candle 2
   expire_on_wrong_side_close: true
   filters_on_entry_bar: true     # false = "true at any time since the setup began"
-  entry_price: close             # close = close of the touch candle | level = the VWAP level
-  cooldown_bars: 3
+  entry_price: level             # level = limit entry at the VWAP line | close = close of the touch candle
+  cooldown_bars: 0               # bars to swallow after a signal (0 = next setup can start)
   reseed_candle1_on_failure: false  # true = a failed candle 2 can become a new candle 1
 
 # ---------------------------------------------------------------------------
@@ -169,6 +176,18 @@ risk:
   lot_step: 0.01
   max_lot: 100.0
   assumed_contract_size: 100000.0
+
+# ---------------------------------------------------------------------------
+# Backtest costs (all zero = the historical price-level results)
+# spread and slippage are in PRICE units of the symbol, not points:
+#   EURUSD 4h: 0.00008 (~0.8 pip) | BTCUSDT 4h: 5.0
+# commission_per_lot is account currency, charged round turn.
+# Override per run with --spread / --slippage / --commission.
+# ---------------------------------------------------------------------------
+backtest:
+  spread: 0.0
+  slippage: 0.0
+  commission_per_lot: 0.0
 
 # ---------------------------------------------------------------------------
 # Notifications
@@ -196,3 +215,5 @@ alerts:
   error_alerts: true            # notify when a symbol pass fails
   error_cooldown_minutes: 30    # ... but at most once per symbol per window
   notify_on_startup: true       # one "Forexpert started" message per process
+  live_touch_seconds: 60        # unconfirmed touch checks while waiting (0 = off)
+  live_touch_cooldown_minutes: 30

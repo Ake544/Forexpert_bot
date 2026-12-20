@@ -47,18 +47,20 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    params: IndicatorParams = next(
-        (s.params for s in config.symbols if s.symbol == args.symbol), IndicatorParams()
+    symbol = next((s for s in config.symbols if s.symbol == args.symbol), None)
+    params: IndicatorParams = symbol.params if symbol else IndicatorParams()
+    touch_line = (
+        symbol.strategy.touch_line if symbol else config.strategy.touch_line
     )
 
     frame = synthetic_candles(args.bars)
-    indicators = compute_indicators(frame, params, touch_line=config.strategy.touch_line)
+    indicators = compute_indicators(frame, params, touch_line=touch_line)
     result = snapshot(indicators)
     levels = indicators.level_frame()
 
     print(f"symbol            {args.symbol}")
     print(f"bars              {len(frame)} ({frame.index[0]} -> {frame.index[-1]})")
-    print(f"reference level   {result.level!r}  ({config.strategy.touch_line})")
+    print(f"reference level   {result.level!r}  ({touch_line})")
     print(f"ml vwap bull      {result.vwap_bull}")
     print(f"trend bull        {result.trend_bull}  (mode={params.trend_meter.mode})")
     print(f"vslrt bull        {result.vslrt_bull}  (long line={result.vslrt_long_line})")

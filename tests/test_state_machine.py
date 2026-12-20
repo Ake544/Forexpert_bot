@@ -73,7 +73,10 @@ def test_valid_sell_sequence_is_the_exact_mirror() -> None:
     assert engine.on_bar(make_bar(1, open=99.0, high=99.1, low=97.5, close=98.0)) is None
     assert engine.state.phase is Phase.CANDLE2_OK
 
-    signal = engine.on_bar(make_bar(2, open=99.5, high=100.2, low=98.5, close=99.5))
+    signal = engine.on_bar(
+        make_bar(2, open=99.5, high=100.2, low=98.5, close=99.5,
+                 vwap_bull=False, trend_bull=False, vslrt_bull=False)
+    )
 
     assert signal is not None
     assert signal.direction == "sell"
@@ -179,6 +182,18 @@ def test_sticky_filters_allow_a_setup_that_warmed_up_before_the_touch() -> None:
     assert signal.bars_from_candle2 == 1
 
 
+def test_sell_requires_bearish_trend_filters() -> None:
+    engine = machine("sell")
+    engine.on_bar(make_bar(0, open=99.5, high=99.8, low=98.5, close=99.0))
+    engine.on_bar(make_bar(1, open=99.0, high=99.1, low=97.5, close=98.0))
+    blocked = engine.on_bar(
+        make_bar(2, open=99.5, high=100.2, low=98.5, close=99.5,
+                 vwap_bull=True, trend_bull=True)
+    )
+    assert blocked is None
+    assert engine.state.reject_reason == "trend_filter_not_met"
+
+
 # ----------------------------------------------------------------- confirmations
 def test_no_confirmation_means_no_signal() -> None:
     engine = machine("buy")
@@ -203,7 +218,8 @@ def test_kro_top_touch_confirms_a_sell_not_a_buy() -> None:
     engine.on_bar(make_bar(1, open=99.0, high=99.1, low=97.5, close=98.0))
     signal = engine.on_bar(
         make_bar(2, open=99.5, high=100.2, low=98.5, close=99.5,
-                 vslrt_bull=False, kro_top_touch=True)
+                 vwap_bull=False, trend_bull=False,
+                 vslrt_bull=None, kro_top_touch=True)
     )
     assert signal is not None
     assert signal.confirmations == ("KRO",)

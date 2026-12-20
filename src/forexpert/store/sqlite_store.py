@@ -88,11 +88,13 @@ class StateStore(Protocol):
     def has_signal(self, signal_id: str) -> bool: ...
 
     def record_signal(self, signal_id: str, symbol: str, timeframe: str,
-                      direction: str, bar_time: datetime, payload: dict[str, Any]) -> None: ...
+                      direction: str, bar_time: datetime, payload: dict[str, Any]) -> bool: ...
 
     def mark_bar_processed(self, symbol: str, timeframe: str, open_time: datetime) -> None: ...
 
     def last_processed_time(self, symbol: str, timeframe: str) -> datetime | None: ...
+
+    def oldest_candle_time(self, symbol: str, timeframe: str) -> datetime | None: ...
 
 
 class InMemoryStateStore:
@@ -135,11 +137,17 @@ class InMemoryStateStore:
         return signal_id in self._signals
 
     def record_signal(self, signal_id: str, symbol: str, timeframe: str,
-                      direction: str, bar_time: datetime, payload: dict[str, Any]) -> None:
+                      direction: str, bar_time: datetime, payload: dict[str, Any]) -> bool:
+        if signal_id in self._signals:
+            return False
         self._signals[signal_id] = {
             "symbol": symbol, "timeframe": timeframe, "direction": direction,
             "bar_time": to_epoch(bar_time), "payload": payload,
         }
+        return True
+
+    def signal_count(self) -> int:
+        return len(self._signals)
 
     def mark_bar_processed(self, symbol: str, timeframe: str, open_time: datetime) -> None:
         self._bars[(symbol, timeframe)] = max(
@@ -149,6 +157,12 @@ class InMemoryStateStore:
     def last_processed_time(self, symbol: str, timeframe: str) -> datetime | None:
         value = self._bars.get((symbol, timeframe))
         return from_epoch(value) if value is not None else None
+
+    def oldest_candle_time(self, symbol: str, timeframe: str) -> datetime | None:
+        frame = self._candles.get((symbol, timeframe))
+        if frame is None or frame.empty:
+            return None
+        return pd.Timestamp(frame.index.min()).to_pydatetime()
 
 
 class SqliteStore:
@@ -243,6 +257,13 @@ class SqliteStore:
         ).fetchone()
         return int(row["n"])
 
+    def oldest_candle_time(self, symbol: str, timeframe: str) -> datetime | None:
+        row = self._connection.execute(
+            "SELECT MIN(open_time) AS first FROM candles WHERE symbol = ? AND timeframe = ?",
+            (symbol, timeframe),
+        ).fetchone()
+        return from_epoch(int(row["first"])) if row and row["first"] is not None else None
+
     # ------------------------------------------------------------------- state
     def load_state(self, key: str) -> dict[str, Any] | None:
         row = self._connection.execute(
@@ -273,9 +294,15 @@ class SqliteStore:
         direction: str,
         bar_time: datetime,
         payload: dict[str, Any],
-    ) -> None:
+    ) -> bool:
+        """Record a signal and return True when it was newly inserted.
+
+        ``INSERT OR IGNORE`` is atomic, so a duplicate id (from a replayed bar
+        or a racing process) is silently dropped and the caller can skip the
+        journal write and notification.
+        """
         with self._connection:
-            self._connection.execute(
+            cursor = self._connection.execute(
                 "INSERT OR IGNORE INTO signals "
                 "(signal_id, symbol, timeframe, direction, bar_time, created_at, payload) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -284,6 +311,7 @@ class SqliteStore:
                     to_epoch(bar_time), int(time.time()), json.dumps(payload),
                 ),
             )
+        return cursor.rowcount == 1
 
     def signals(self, symbol: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT payload FROM signals"

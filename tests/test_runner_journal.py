@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -82,7 +83,7 @@ class RecordingNotifier:
 
 def candles(count: int = 400, step: str = "4h") -> pd.DataFrame:
     index = pd.date_range(BASE, periods=count, freq=step, tz="UTC")
-    close = 1.10 + pd.Series(range(count)).mul(0.0005)
+    close = 1.10 + pd.Series(range(count)).mul(0.0005).to_numpy()
     frame = pd.DataFrame(
         {
             "open": close - 0.0002,
@@ -386,6 +387,138 @@ def test_fresh_data_is_not_flagged_stale(tmp_path: Path) -> None:
     outcome = runner.process_symbol(runner.config.symbols[0])
     assert not outcome.stale
     assert notifier.sent == []
+
+
+def test_catch_up_signal_is_recorded_but_not_notified(tmp_path: Path) -> None:
+    runner, notifier, journal = make_runner(tmp_path)
+    outcome = SymbolOutcome("EURCHF", "4h")
+
+    runner._handle_signal(
+        replace(sample_signal(), signal_id="catchup-1"), outcome, notify=False
+    )
+    assert notifier.sent == []
+    assert len(outcome.signals) == 1
+    assert any(
+        event["signal"]["signal_id"] == "catchup-1"
+        for event in journal.events("signal")
+    )
+
+    runner._handle_signal(
+        replace(sample_signal(), signal_id="fresh-1"), outcome, notify=True
+    )
+    assert len(notifier.sent) == 1
+
+
+def test_live_touch_alerts_on_a_waiting_setup(tmp_path: Path) -> None:
+    """The unconfirmed watcher fires on a touch and never writes to the signals table."""
+    from forexpert.strategy.state import Phase
+
+    runner, notifier, _journal = make_runner(tmp_path)
+    symbol = runner.config.symbols[0]
+
+    buy = runner.machines[symbol.key][0]
+    buy.state.phase = Phase.WAITING_TOUCH
+    buy.state.candle1_time = pd.Timestamp("2024-01-01", tz="UTC")
+    runner._last_atr[buy.key] = 0.001
+    runner._last_level[buy.key] = 1.0
+    runner.sources["fake"].tick = lambda _symbol: (0.998, 0.999)
+
+    touches = runner.check_live_touches()
+    assert len(touches) == 1
+    assert touches[0].direction == "buy"
+    assert touches[0].level == 1.0
+    assert touches[0].stop_loss < 1.0 < touches[0].take_profit
+    assert touches[0].position_size_lots > 0
+    assert runner.store.signal_count() == 0
+    assert notifier.sent == []  # check_live_touches only reports; the sleep loop notifies
+
+    # inside the cooldown, the same setup does not alert again
+    assert runner.check_live_touches() == []
+
+    # a sell setup uses the bid and the opposite side of the level
+    buy.state.phase = Phase.IDLE
+    sell = runner.machines[symbol.key][1]
+    sell.state.phase = Phase.WAITING_TOUCH
+    sell.state.candle1_time = pd.Timestamp("2024-01-02", tz="UTC")
+    runner._last_atr[sell.key] = 0.001
+    runner._last_level[sell.key] = 1.0
+    runner.sources["fake"].tick = lambda _symbol: (1.001, 1.002)
+    touches = runner.check_live_touches()
+    assert any(t.direction == "sell" for t in touches)
+
+
+def test_trimmed_provider_history_is_journaled_and_notified(tmp_path: Path) -> None:
+    """A short provider window whose oldest bar is newer than the store must alert."""
+    full = candles(400)
+    runner, notifier, journal = make_runner(
+        tmp_path, sources={"fake": FakeSource(full)}
+    )
+    symbol = runner.config.symbols[0]
+    runner.process_symbol(symbol)
+    notifier.sent.clear()
+
+    # 100 < max_bars_in_memory - 1 (999): a genuinely short window, starting later.
+    runner.sources["fake"] = FakeSource(full.iloc[-100:])
+    runner.process_symbol(symbol)
+
+    assert any(text.startswith("HISTORY TRIM") for text in notifier.sent)
+    assert any(e["event"] == "history_trimmed" for e in journal.events())
+
+    notifier.sent.clear()
+    runner.process_symbol(symbol)  # inside the alert cooldown
+    assert notifier.sent == []
+
+
+def test_a_windowed_provider_response_is_not_a_trim(tmp_path: Path) -> None:
+    """Returning exactly `max_bars_in_memory` bars is our own window, not a trim."""
+    full = candles(400)
+    runner, notifier, journal = make_runner(
+        tmp_path,
+        runtime={"max_bars_in_memory": 300},
+        sources={"fake": FakeSource(full)},
+    )
+    symbol = runner.config.symbols[0]
+    runner.process_symbol(symbol)
+    notifier.sent.clear()
+
+    runner.sources["fake"] = FakeSource(full.iloc[-300:])
+    runner.process_symbol(symbol)
+
+    assert notifier.sent == []
+    assert not any(e["event"] == "history_trimmed" for e in journal.events())
+
+
+def _frame_ending(end: str, count: int = 20) -> pd.DataFrame:
+    frame = candles(count)
+    frame.index = pd.date_range(end=end, periods=count, freq="4h", tz="UTC")
+    frame.index.name = "time"
+    return frame
+
+
+def test_friday_close_is_not_stale_over_the_weekend(tmp_path: Path) -> None:
+    runner = Runner(
+        make_config(),
+        store=InMemoryStateStore(),
+        sources={"fake": FakeSource(_frame_ending("2024-01-05 20:00"))},
+        journal=Journal(tmp_path / "j.jsonl"),
+        notifier=RecordingNotifier(),
+        clock=lambda: pd.Timestamp("2024-01-07 12:00", tz="UTC"),
+    )
+    outcome = runner.process_symbol(runner.config.symbols[0])
+    assert not outcome.stale
+
+
+def test_stale_still_fires_on_monday_after_a_friday_close(tmp_path: Path) -> None:
+    runner = Runner(
+        make_config(),
+        store=InMemoryStateStore(),
+        sources={"fake": FakeSource(_frame_ending("2024-01-05 20:00"))},
+        journal=Journal(tmp_path / "j.jsonl"),
+        notifier=RecordingNotifier(),
+        clock=lambda: pd.Timestamp("2024-01-08 12:00", tz="UTC"),
+    )
+    outcome = runner.process_symbol(runner.config.symbols[0])
+    assert outcome.stale
 
 
 def test_run_once_collects_outcomes_per_symbol(tmp_path: Path) -> None:

@@ -168,6 +168,17 @@ class FanoutNotifier:
         return any(results)
 
 
+def format_live_touch(touch: Any) -> str:
+    """Unconfirmed real-time touch alert (testing only)."""
+    return (
+        f"UNCONFIRMED {touch.symbol} {touch.timeframe} {touch.direction.upper()}\n"
+        f"level: {touch.level:.5f} | SL: {touch.stop_loss:.5f} | TP: {touch.take_profit:.5f}\n"
+        f"RR: {touch.risk_reward:.2f} | size: {touch.position_size_lots:.2f} lots\n"
+        f"setup: {touch.bar_time}\n"
+        f"id: {touch.setup_id}"
+    )
+
+
 def build_notifier(notifier: Mapping[str, Any], session: Any | None = None) -> Notifier:
     """Create the configured notifier. Falls back to a NullNotifier."""
     telegram = notifier.get("telegram") or {}

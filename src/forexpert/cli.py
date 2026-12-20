@@ -6,6 +6,7 @@ run      the live loop (fetch → indicators → machines → journal → notify
 check    fetch every configured symbol and print data health — read-only
 doctor   preflight the environment (config, dependencies, paths, notifier)
 backtest replay history through the same pipeline and simulate the trades
+archive  dump provider history to data/csv for offline replay
 """
 from __future__ import annotations
 
@@ -18,9 +19,10 @@ from typing import Any, Sequence
 
 import pandas as pd
 
-from .backtest import DEFAULT_MAX_HOLD_BARS, aggregate, run_backtest
+from .backtest import DEFAULT_MAX_HOLD_BARS, CostModel, aggregate, run_backtest
 from .data import build_sources
 from .indicators.compute import compute_indicators
+from .lock import SingleInstance
 from .runner import Runner
 from .settings import AppConfig, SymbolConfig, load_config
 
@@ -65,7 +67,43 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-hold", type=int, default=DEFAULT_MAX_HOLD_BARS,
         help="close a trade after N bars without SL/TP",
     )
+    backtest_p.add_argument(
+        "--spread", type=float, default=None, metavar="PRICE",
+        help="total round-turn spread in price units (overrides config)",
+    )
+    backtest_p.add_argument(
+        "--slippage", type=float, default=None, metavar="PRICE",
+        help="adverse price per fill (overrides config)",
+    )
+    backtest_p.add_argument(
+        "--commission", type=float, default=None, metavar="CURRENCY",
+        help="round-turn commission per lot (overrides config)",
+    )
+    backtest_p.add_argument(
+        "--start", default=None, metavar="YYYY-MM-DD",
+        help="only signals from this date (indicators still get warm-up bars)",
+    )
+    backtest_p.add_argument(
+        "--end", default=None, metavar="YYYY-MM-DD",
+        help="only signals up to this date",
+    )
     backtest_p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    archive_p = sub.add_parser(
+        "archive", help="dump provider history to data/csv for offline replay"
+    )
+    archive_p.add_argument(
+        "--symbol", action="append", default=None, metavar="SYMBOL",
+        help="only this symbol (repeatable); default is every enabled symbol",
+    )
+    archive_p.add_argument("--timeframe", default=None, help="only this timeframe")
+    archive_p.add_argument(
+        "--bars", type=int, default=200_000, help="history depth to request"
+    )
+    archive_p.add_argument(
+        "--dir", default=None,
+        help="output directory (default: data.csv.directory)",
+    )
     return parser
 
 
@@ -118,21 +156,43 @@ def _select(config: AppConfig, args: argparse.Namespace) -> list[SymbolConfig]:
     return selected
 
 
+def _lock_path(config: AppConfig) -> Path:
+    """Lock file that keeps two `forexpert run` processes off the same state.
+
+    `runtime.lock_path` wins; otherwise it sits next to the database
+    (`data/forexpert.sqlite` -> `data/forexpert.lock`).
+    """
+    runtime = config.runtime or {}
+    configured = runtime.get("lock_path")
+    if configured:
+        return Path(str(configured))
+    db = Path(str(runtime.get("db_path", "data/forexpert.sqlite")))
+    return db.with_suffix(".lock")
+
+
 # ---------------------------------------------------------------------- commands
 def cmd_run(config: AppConfig, args: argparse.Namespace) -> int:
-    runner = Runner(config)
-    if args.once:
-        outcomes = runner.run_once()
-    else:
-        outcomes = runner.run_forever(max_passes=args.max_passes) or []
-    errors = [o for o in outcomes if not o.ok]
-    for outcome in outcomes:
-        state = "ok" if outcome.ok else f"ERROR {outcome.error}"
-        print(
-            f"{outcome.symbol:8} {outcome.timeframe:4} bars={outcome.bars_processed:<4} "
-            f"signals={len(outcome.signals)} stale={int(outcome.stale)} {state}"
-        )
-    return 1 if errors else 0
+    lock_path = _lock_path(config)
+    lock = SingleInstance(lock_path)
+    if not lock.acquire():
+        print(f"another forexpert run is already active ({lock_path}); exiting")
+        return 1
+    try:
+        runner = Runner(config)
+        if args.once:
+            outcomes = runner.run_once()
+        else:
+            outcomes = runner.run_forever(max_passes=args.max_passes) or []
+        errors = [o for o in outcomes if not o.ok]
+        for outcome in outcomes:
+            state = "ok" if outcome.ok else f"ERROR {outcome.error}"
+            print(
+                f"{outcome.symbol:8} {outcome.timeframe:4} bars={outcome.bars_processed:<4} "
+                f"signals={len(outcome.signals)} stale={int(outcome.stale)} {state}"
+            )
+        return 1 if errors else 0
+    finally:
+        lock.release()
 
 
 def cmd_check(config: AppConfig, args: argparse.Namespace) -> int:
@@ -151,7 +211,7 @@ def cmd_check(config: AppConfig, args: argparse.Namespace) -> int:
             if frame.empty:
                 raise RuntimeError("provider returned no candles")
             indicators = compute_indicators(
-                frame, symbol.params, touch_line=config.strategy.touch_line
+                frame, symbol.params, touch_line=symbol.strategy.touch_line
             )
             vwap = float(indicators.ml_vwap.vwap.iloc[-1])
             atr = float(indicators.atr.atr.iloc[-1])
@@ -247,6 +307,21 @@ def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
             path_problems.append(f"journal: {journal_problem}")
     check("paths", path_problems)
 
+    lock_path = _lock_path(config)
+    lock_problems: list[str] = []
+    lock_warn = False
+    lock_problem = _writable(lock_path)
+    if lock_problem:
+        lock_problems.append(f"lock: {lock_problem}")
+    else:
+        lock = SingleInstance(lock_path)
+        if lock.acquire():
+            lock.release()
+        else:
+            lock_problems.append(f"another forexpert run holds {lock_path}")
+            lock_warn = True
+    check("lock", lock_problems, warn=lock_warn)
+
     csv_symbols = [s for s in enabled if s.provider == "csv"]
     if csv_symbols:
         csv_dir = Path(str((config.data.get("csv") or {}).get("directory", "data/csv")))
@@ -281,16 +356,42 @@ def cmd_backtest(config: AppConfig, args: argparse.Namespace) -> int:
         print("no symbols matched")
         return 2
 
+    start = pd.Timestamp(args.start, tz="UTC") if args.start else None
+    end = pd.Timestamp(args.end, tz="UTC") if args.end else None
+    if start is not None and end is not None and start > end:
+        raise SystemExit("--start must be before --end")
+
     sources = build_sources(config.data)
+    params = config.backtest
+    costs = CostModel(
+        spread=params.spread if args.spread is None else args.spread,
+        slippage=params.slippage if args.slippage is None else args.slippage,
+        commission_per_lot=(
+            params.commission_per_lot if args.commission is None else args.commission
+        ),
+        contract_size=config.risk.assumed_contract_size,
+    )
     results = []
     for symbol in symbols:
         source = sources.get(symbol.provider)
         try:
             if source is None:
                 raise RuntimeError(f"no candle source for provider {symbol.provider!r}")
-            frame = source.fetch(symbol.symbol, symbol.timeframe, args.bars)
+            limit = args.bars
+            if start is not None:
+                from .data.base import timeframe_duration
+
+                needed = (
+                    int((pd.Timestamp.now(tz="UTC") - start) / timeframe_duration(symbol.timeframe))
+                    + 400
+                )
+                limit = max(limit, needed)
+            frame = source.fetch(symbol.symbol, symbol.timeframe, limit)
             results.append(
-                run_backtest(frame, symbol, config, max_hold_bars=args.max_hold)
+                run_backtest(
+                    frame, symbol, config, max_hold_bars=args.max_hold,
+                    costs=costs, start=start, end=end,
+                )
             )
         except Exception as exc:  # noqa: BLE001 - one bad symbol must not hide the rest
             LOGGER.error("backtest failed for %s: %s", symbol.key, exc)
@@ -302,7 +403,16 @@ def cmd_backtest(config: AppConfig, args: argparse.Namespace) -> int:
     stats = [result.stats() for result in results]
     combined = aggregate(results)
     if args.json:
-        print(json.dumps({"symbols": stats, "total": combined}, indent=2))
+        payload = {
+            "symbols": stats,
+            "total": combined,
+            "costs": {
+                "spread": costs.spread,
+                "slippage": costs.slippage,
+                "commission_per_lot": costs.commission_per_lot,
+            },
+        }
+        print(json.dumps(payload, indent=2))
         return 0
 
     _print_table(
@@ -317,12 +427,75 @@ def cmd_backtest(config: AppConfig, args: argparse.Namespace) -> int:
         ] for s in stats],
     )
     print(
+        f"costs: spread={costs.spread:g} slippage={costs.slippage:g} "
+        f"commission/lot={costs.commission_per_lot:g} (0 = price-level)"
+    )
+    print(
         f"\ntotal: {combined['signals']} signals, {combined['closed']} closed, "
         f"{combined['wins']}W/{combined['losses']}L "
         f"({combined['win_rate'] * 100:.1f}%), {combined['total_r']:+.2f}R, "
         f"expectancy {combined['avg_r']:+.3f}R/trade"
     )
     return 0
+
+
+def cmd_archive(config: AppConfig, args: argparse.Namespace) -> int:
+    """Dump each symbol's full provider history to CSV for offline replay.
+
+    The CSV layout is exactly what `CsvSource` reads, so an archived file can be
+    replayed later (or after the broker trims its terminal history) by pointing
+    a symbol's provider at `csv`.
+    """
+    symbols = _select(config, args)
+    if not symbols:
+        print("no symbols matched")
+        return 2
+
+    directory = Path(
+        str(args.dir or (config.data.get("csv") or {}).get("directory", "data/csv"))
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    sources = build_sources(config.data)
+    rows: list[list[str]] = []
+    failures = 0
+
+    for symbol in symbols:
+        source = sources.get(symbol.provider)
+        path = directory / f"{symbol.symbol.upper()}_{symbol.timeframe}.csv"
+        try:
+            if source is None:
+                raise RuntimeError(f"no candle source for provider {symbol.provider!r}")
+            frame = source.fetch(symbol.symbol, symbol.timeframe, args.bars)
+            if frame.empty:
+                raise RuntimeError("provider returned no candles")
+            _write_candles_csv(frame, path)
+            rows.append([
+                symbol.symbol, symbol.timeframe, symbol.provider,
+                str(len(frame)), str(frame.index[0].date()), str(frame.index[-1].date()),
+                path.name, f"{path.stat().st_size / 1024:.0f} KiB",
+            ])
+        except Exception as exc:  # noqa: BLE001 - one bad symbol must not hide the rest
+            failures += 1
+            rows.append([
+                symbol.symbol, symbol.timeframe, symbol.provider,
+                "-", "-", "-", path.name, f"ERROR {type(exc).__name__}: {exc}",
+            ])
+
+    _print_table(
+        ["SYMBOL", "TF", "PROVIDER", "BARS", "OLDEST", "NEWEST", "FILE", "SIZE"],
+        rows,
+    )
+    print(f"\n{len(rows) - failures}/{len(rows)} symbol histories archived to {directory}")
+    return 1 if failures else 0
+
+
+def _write_candles_csv(frame: pd.DataFrame, path: Path) -> None:
+    """Write the canonical OHLCV frame as ``time,open,high,low,close,volume``."""
+    out = frame.copy()
+    out.index = pd.to_datetime(out.index, utc=True)
+    out.insert(0, "time", out.index.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    out = out[["time", "open", "high", "low", "close", "volume"]]
+    out.to_csv(path, index=False, float_format="%.12g")
 
 
 def _print_table(headers: list[str], rows: list[list[str]]) -> None:
@@ -339,7 +512,13 @@ def _print_table(headers: list[str], rows: list[list[str]]) -> None:
         print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)))
 
 
-COMMANDS = {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "backtest": cmd_backtest}
+COMMANDS = {
+    "run": cmd_run,
+    "check": cmd_check,
+    "doctor": cmd_doctor,
+    "backtest": cmd_backtest,
+    "archive": cmd_archive,
+}
 
 
 def resolve_command(args: argparse.Namespace) -> str:

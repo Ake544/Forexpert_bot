@@ -6,6 +6,8 @@ Design rules:
     config/.env is loaded automatically, no python-dotenv dependency).
   * Indicator profiles support one-level `extends:` inheritance so a symbol can
     reuse the base profile and change a single value.
+  * A symbol may also override individual `strategy:` keys (e.g. `touch_line`)
+    inline, merged over the global `strategy:` section.
 """
 from __future__ import annotations
 
@@ -78,6 +80,7 @@ class MlVwapParams:
     band2_multiplier: float = 3.0
     session_tz: str = "UTC"
     session_start_hour: float = 0.0
+    anchor: str = "1D"
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,15 @@ class StrategyParams:
     entry_price: str = "close"
     cooldown_bars: int = 3
     reseed_candle1_on_failure: bool = False
+    directions: str = "both"   # both | buy | sell
+
+    def machines(self) -> tuple[str, ...]:
+        """Directions to run for this symbol (`both` by default)."""
+        if self.directions == "buy":
+            return ("buy",)
+        if self.directions == "sell":
+            return ("sell",)
+        return ("buy", "sell")
 
 
 @dataclass(frozen=True)
@@ -163,6 +175,21 @@ class RiskParams:
     lot_step: float = 0.01
     max_lot: float = 100.0
     assumed_contract_size: float = 100_000.0
+
+
+@dataclass(frozen=True)
+class BacktestParams:
+    """Round-turn cost assumptions for `forexpert backtest`.
+
+    Defaults are zero, which reproduces the historical price-level results.
+    `spread` is the **total** spread (split across the entry and exit fills) and
+    `slippage` is the adverse price per fill; both are in **price units** of the
+    symbol, not points. `commission_per_lot` is account currency, round turn.
+    """
+
+    spread: float = 0.0
+    slippage: float = 0.0
+    commission_per_lot: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -178,6 +205,7 @@ class SymbolConfig:
     provider: str
     profile: str
     params: IndicatorParams
+    strategy: StrategyParams = field(default_factory=StrategyParams)
     enabled: bool = True
 
     @property
@@ -196,6 +224,7 @@ class AppConfig:
     alerts: dict[str, Any]
     symbols: tuple[SymbolConfig, ...]
     source_path: Path
+    backtest: BacktestParams = field(default_factory=BacktestParams)
 
     def enabled_symbols(self) -> tuple[SymbolConfig, ...]:
         return tuple(s for s in self.symbols if s.enabled)
@@ -272,11 +301,20 @@ def load_config(path: Path | str | None = None) -> AppConfig:
         else:
             profiles[name] = dict(body)
 
+    strategy_raw = raw.get("strategy") or {}
+    strategy = StrategyParams(**_with_keys(strategy_raw, StrategyParams))
+
     symbols: list[SymbolConfig] = []
     for entry in raw.get("symbols") or []:
         profile_name = entry.get("profile", "default")
         if profile_name not in profiles:
             raise ConfigError(f"Symbol {entry.get('symbol')} uses unknown profile '{profile_name}'")
+        overrides = entry.get("strategy") or {}
+        if not isinstance(overrides, Mapping):
+            raise ConfigError(
+                f"Symbol {entry.get('symbol')} strategy must be a mapping of "
+                f"{sorted(StrategyParams.__dataclass_fields__)}"
+            )
         symbols.append(
             SymbolConfig(
                 symbol=str(entry["symbol"]),
@@ -284,6 +322,7 @@ def load_config(path: Path | str | None = None) -> AppConfig:
                 provider=str(entry.get("provider", raw.get("data", {}).get("provider", "twelve_data"))),
                 profile=profile_name,
                 params=_build_params(profiles[profile_name]),
+                strategy=replace(strategy, **_with_keys(overrides, StrategyParams)),
                 enabled=bool(entry.get("enabled", True)),
             )
         )
@@ -291,15 +330,27 @@ def load_config(path: Path | str | None = None) -> AppConfig:
     if not symbols:
         raise ConfigError("No symbols configured")
 
-    strategy_raw = raw.get("strategy") or {}
-    strategy = StrategyParams(**_with_keys(strategy_raw, StrategyParams))
     risk = RiskParams(**_with_keys(raw.get("risk") or {}, RiskParams))
+    if strategy.directions not in ("both", "buy", "sell"):
+        raise ConfigError(
+            f"strategy.directions must be 'both', 'buy' or 'sell', "
+            f"not {strategy.directions!r}"
+        )
+    for symbol in symbols:
+        if symbol.strategy.directions not in ("both", "buy", "sell"):
+            raise ConfigError(
+                f"Symbol {symbol.symbol} strategy.directions must be "
+                f"'both', 'buy' or 'sell', not {symbol.strategy.directions!r}"
+            )
 
     return AppConfig(
         runtime=raw.get("runtime") or {},
         data=raw.get("data") or {},
         strategy=strategy,
         risk=risk,
+        backtest=BacktestParams(
+            **_with_keys(raw.get("backtest") or {}, BacktestParams)
+        ),
         notifier=NotifierParams(
             telegram=(raw.get("notifier") or {}).get("telegram") or {},
             discord=(raw.get("notifier") or {}).get("discord") or {},

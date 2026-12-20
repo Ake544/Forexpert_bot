@@ -26,11 +26,14 @@ import pandas as pd
 from .data import DataError, build_sources
 from .indicators.compute import IndicatorFrame, compute_indicators
 from .journal import Journal
-from .notify import Notifier, build_notifier, format_signal
+from .notify import Notifier, build_notifier, format_live_touch, format_signal
+from .risk.levels import build_levels, position_size
+from .journal import Journal
+from .notify import Notifier, build_notifier, format_live_touch, format_signal
 from .settings import AppConfig, SymbolConfig
 from .store.sqlite_store import SqliteStore, StateStore
 from .strategy.machine import StrategyMachine
-from .strategy.state import BarInput, SetupState, TradeSignal
+from .strategy.state import BarInput, Phase, SetupState, TradeSignal
 
 LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +85,8 @@ def iter_bar_inputs(indicators: IndicatorFrame) -> Iterator[BarInput]:
             vslrt_bull=_tri(row["vslrt_bull"]),
             atr=_opt_float(row["atr"]),
             vslrt_long_line=_opt_float(row["vslrt_long_line"]),
+            kro_bottom_touch=_tri(row["kro_bottom_touch"]),
+            kro_top_touch=_tri(row["kro_top_touch"]),
         )
 
 
@@ -107,6 +112,27 @@ class SymbolOutcome:
     @property
     def ok(self) -> bool:
         return self.error is None
+
+
+@dataclass(frozen=True)
+class LiveTouch:
+    """An unconfirmed real-time touch of a waiting setup's level.
+
+    This is deliberately **not** a `TradeSignal`: it is not stored in the
+    `signals` table, it has its own id, and it never suppresses the confirmed
+    signal that may still fire at the candle close.
+    """
+
+    symbol: str
+    timeframe: str
+    direction: str
+    level: float
+    stop_loss: float
+    take_profit: float
+    risk_reward: float
+    position_size_lots: float
+    bar_time: str
+    setup_id: str
 
 
 class Runner:
@@ -135,8 +161,16 @@ class Runner:
         self._error_cooldown = pd.Timedelta(
             float(alerts.get("error_cooldown_minutes", 30)), unit="m"
         )
+        self._ignore_weekend_stale = bool(alerts.get("ignore_weekend_stale", True))
+        self._last_atr: dict[str, float] = {}
+        self._last_level: dict[str, float] = {}
+        self._last_live_alert: dict[str, pd.Timestamp] = {}
+        self._live_cooldown = pd.Timedelta(
+            float(alerts.get("live_touch_cooldown_minutes", 30)), unit="m"
+        )
         self._startup_sent = False
         self._last_error_alert: dict[str, pd.Timestamp] = {}
+        self._last_trim_alert: dict[str, pd.Timestamp] = {}
 
         self.store = store if store is not None else SqliteStore(
             runtime.get("db_path", "data/forexpert.sqlite")
@@ -158,7 +192,7 @@ class Runner:
     # ------------------------------------------------------------------ setup
     def _build_machines(self, symbol: SymbolConfig) -> list[StrategyMachine]:
         machines: list[StrategyMachine] = []
-        for direction in ("buy", "sell"):
+        for direction in symbol.strategy.machines():
             key = f"{symbol.key}:{direction}"
             restored = self.store.load_state(key)
             state = None
@@ -172,7 +206,7 @@ class Runner:
                     symbol=symbol.symbol,
                     timeframe=symbol.timeframe,
                     direction=direction,  # type: ignore[arg-type]
-                    params=self.config.strategy,
+                    params=symbol.strategy,
                     risk=self.config.risk,
                     state=state,
                     atr_params=symbol.params.atr,
@@ -213,6 +247,7 @@ class Runner:
             outcome.error = f"{symbol.symbol} {symbol.timeframe}: provider returned no candles"
             return outcome
         self.store.upsert_candles(symbol.symbol, symbol.timeframe, frame)
+        self._alert_trimmed_history(symbol, frame)
 
         outcome.stale = self._is_stale(frame, symbol.timeframe)
         if outcome.stale:
@@ -228,12 +263,13 @@ class Runner:
             self.notifier.send(message)
 
         indicators = compute_indicators(
-            frame, symbol.params, touch_line=self.config.strategy.touch_line
+            frame, symbol.params, touch_line=symbol.strategy.touch_line
         )
         bars = list(iter_bar_inputs(indicators))
         fed = self._new_bars(symbol, bars)
+        newest = fed[-1].time if fed else None
         for bar in fed:
-            self._feed(symbol, bar, outcome)
+            self._feed(symbol, bar, outcome, notify=(bar.time == newest))
         for bar in fed:
             self.store.mark_bar_processed(symbol.symbol, symbol.timeframe, bar.time)
         outcome.bars_processed = len(fed)
@@ -256,8 +292,15 @@ class Runner:
             fresh = fresh[-self.max_catchup:]
         return fresh
 
-    def _feed(self, symbol: SymbolConfig, bar: BarInput, outcome: SymbolOutcome) -> None:
+    def _feed(
+        self, symbol: SymbolConfig, bar: BarInput, outcome: SymbolOutcome,
+        notify: bool = True,
+    ) -> None:
         for machine in self.machines[symbol.key]:
+            if bar.atr is not None and not pd.isna(bar.atr):
+                self._last_atr[machine.key] = float(bar.atr)
+            if bar.level is not None and not pd.isna(bar.level):
+                self._last_level[machine.key] = float(bar.level)
             try:
                 signal = machine.on_bar(bar)
             except Exception as exc:  # noqa: BLE001 - one bad bar must not kill the pass
@@ -265,7 +308,7 @@ class Runner:
                 outcome.error = f"{machine.key}: {exc}"
                 continue
             if signal is not None:
-                self._handle_signal(signal, outcome)
+                self._handle_signal(signal, outcome, notify=notify)
             elif machine.state.reject_reason:
                 outcome.rejections.append(f"{machine.key}:{machine.state.reject_reason}")
                 self.journal.rejection(
@@ -273,21 +316,25 @@ class Runner:
                     bar_time=bar.time.isoformat(), direction=machine.direction,
                 )
 
-    def _handle_signal(self, signal: TradeSignal, outcome: SymbolOutcome) -> None:
-        if self.store.has_signal(signal.signal_id):
-            LOGGER.debug("duplicate signal suppressed: %s", signal.signal_id)
-            return
-        self.store.record_signal(
+    def _handle_signal(
+        self, signal: TradeSignal, outcome: SymbolOutcome, notify: bool = True
+    ) -> None:
+        # record_signal is atomic (INSERT OR IGNORE), so two processes replaying
+        # the same bar never both notify: only the first insert proceeds.
+        if not self.store.record_signal(
             signal.signal_id, signal.symbol, signal.timeframe,
             signal.direction, signal.bar_time, signal.to_dict(),
-        )
+        ):
+            LOGGER.debug("duplicate signal suppressed: %s", signal.signal_id)
+            return
         self.journal.signal(signal.to_dict())
         outcome.signals.append(signal)
-        delivered = self.notifier.send(format_signal(signal))
+        delivered = self.notifier.send(format_signal(signal)) if notify else False
         LOGGER.info(
-            "%s signal %s entry=%s sl=%s tp=%s notified=%s",
+            "%s signal %s entry=%s sl=%s tp=%s notified=%s%s",
             signal.symbol, signal.signal_id, signal.entry,
             signal.stop_loss, signal.take_profit, delivered,
+            "" if notify else " (catch-up bar, notification suppressed)",
         )
 
     # ----------------------------------------------------------------- alerts
@@ -309,6 +356,105 @@ class Runner:
             f"Forexpert started: {len(symbols)} symbol configs | "
             f"providers {', '.join(providers)} | notifier {self.notifier.name}"
         )
+
+    def check_live_touches(self) -> list[LiveTouch]:
+        """Unconfirmed: price is touching a waiting setup's level right now.
+
+        Deliberately independent of the confirmed path: it never writes to the
+        `signals` table, never suppresses the close signal, and is throttled per
+        setup so a single touch does not spam every minute.
+        """
+        touches: list[LiveTouch] = []
+        for symbol in self.config.enabled_symbols():
+            source = self.sources.get(symbol.provider)
+            tick_fn = getattr(source, "tick", None)
+            if tick_fn is None:
+                continue
+            try:
+                tick = tick_fn(symbol.symbol)
+            except Exception as exc:  # noqa: BLE001 - a tick failure must not stop the watch
+                LOGGER.debug("tick failed for %s: %s", symbol.symbol, exc)
+                continue
+            if not tick:
+                continue
+            bid, ask = float(tick[0]), float(tick[1])
+
+            for machine in self.machines[symbol.key]:
+                st = machine.state
+                if st.phase != Phase.WAITING_TOUCH:
+                    continue
+                level = self._last_level.get(machine.key)
+                if level is None:
+                    continue
+                touched = (ask <= level) if machine.direction == "buy" else (bid >= level)
+                if not touched:
+                    continue
+
+                setup_time = st.candle1_time.isoformat() if st.candle1_time else ""
+                key = f"{machine.key}:{setup_time}"
+                now = self.clock()
+                last = self._last_live_alert.get(key)
+                if last is not None and (now - last) < self._live_cooldown:
+                    continue
+                self._last_live_alert[key] = now
+
+                atr = self._last_atr.get(machine.key)
+                if not atr:
+                    continue
+                levels = build_levels(
+                    level, float(atr), machine.direction,
+                    symbol.params.atr.sl_multiplier,
+                    symbol.params.atr.tp_multiplier,
+                )
+                touches.append(LiveTouch(
+                    symbol=symbol.symbol,
+                    timeframe=symbol.timeframe,
+                    direction=machine.direction,
+                    level=level,
+                    stop_loss=levels.stop_loss,
+                    take_profit=levels.take_profit,
+                    risk_reward=levels.risk_reward,
+                    position_size_lots=position_size(levels, self.config.risk),
+                    bar_time=setup_time,
+                    setup_id=f"{machine.key}-{setup_time}",
+                ))
+        return touches
+
+    def _alert_trimmed_history(self, symbol: SymbolConfig, frame: pd.DataFrame) -> None:
+        """Warn when the provider returns a shorter window than we need.
+
+        MetaTrader demo history is trimmed at the broker's discretion. A full
+        window is healthy, and one bar less is expected (providers include the
+        forming bar, which the source boundary drops). The trigger is a response
+        that is clearly short (``len(frame) < max_bars - 1``) whose oldest bar is
+        still newer than what SQLite holds. The stored bars are not lost, but the
+        gap tells you to run `forexpert archive`.
+        """
+        if frame.empty or len(frame) >= self.max_bars - 1:
+            return
+        stored = self.store.oldest_candle_time(symbol.symbol, symbol.timeframe)
+        if stored is None:
+            return
+        provider_oldest = pd.Timestamp(frame.index[0])
+        if provider_oldest <= stored:
+            return
+
+        key = f"{symbol.symbol} {symbol.timeframe}"
+        now = self.clock()
+        last = self._last_trim_alert.get(key)
+        if last is not None and (now - last) < self._error_cooldown:
+            return
+        self._last_trim_alert[key] = now
+        message = (
+            f"HISTORY TRIM {key}: provider now starts at {provider_oldest}, "
+            f"the store still holds bars back to {stored}"
+        )
+        LOGGER.warning(message)
+        self.journal.record("history_trimmed", {
+            "symbol": symbol.symbol, "timeframe": symbol.timeframe,
+            "provider_oldest": str(provider_oldest), "stored_oldest": str(stored),
+        })
+        self.notifier.send(message)
 
     def _alert_error(self, outcome: SymbolOutcome) -> None:
         """Per-symbol failure alert, re-sent only after `error_cooldown_minutes`."""
@@ -339,7 +485,25 @@ class Runner:
             return False
         last_close = frame.index[-1] + duration
         age = self.clock() - last_close
-        return age > duration * self._stale_bars
+        if age > duration * self._stale_bars:
+            return not self._in_weekend_close(frame.index[-1])
+        return False
+
+    def _in_weekend_close(self, last_bar: pd.Timestamp) -> bool:
+        """True when the newest bar is Friday's close and the FX week is shut.
+
+        FX trades Sunday to Friday evening. A Friday close seen on Saturday or
+        Sunday is expected, so it must not raise a stale alert (the same would
+        not be true for a 24/7 feed, which simply has newer bars).
+        """
+        if not self._ignore_weekend_stale:
+            return False
+        now = self.clock()
+        if now.tzinfo is None:
+            now = now.tz_localize("UTC")
+        if last_bar.tzinfo is None:
+            last_bar = last_bar.tz_localize("UTC")
+        return now.weekday() >= 5 and last_bar.weekday() == 4
 
     # ------------------------------------------------------------------- loop
     def seconds_until_next_close(self) -> float:
@@ -355,6 +519,36 @@ class Runner:
             remaining = (duration - elapsed) + self.wake_delay
             best = remaining if best is None else min(best, remaining)
         return float(best if best is not None else 60.0)
+
+    def _sleep_with_live_checks(self, delay: float) -> None:
+        """Sleep until the next close, emitting unconfirmed touch alerts.
+
+        The live check is independent of the confirmed path: it never writes to
+        the `signals` table, never suppresses the close signal, and is throttled
+        per setup (`alerts.live_touch_cooldown_minutes`). Set
+        `alerts.live_touch_seconds: 0` to disable it.
+        """
+        interval = float((self.config.alerts or {}).get("live_touch_seconds", 60))
+        if interval <= 0 or delay <= 0:
+            time.sleep(max(0.0, delay))
+            return
+        checks = max(1, int(delay // interval))
+        chunk = delay / checks
+        for _ in range(checks):
+            for touch in self.check_live_touches():
+                LOGGER.info(
+                    "UNCONFIRMED %s %s %s level=%s",
+                    touch.symbol, touch.timeframe, touch.direction, touch.level,
+                )
+                self.journal.record("live_touch", {
+                    "symbol": touch.symbol, "timeframe": touch.timeframe,
+                    "direction": touch.direction, "level": touch.level,
+                    "stop_loss": touch.stop_loss, "take_profit": touch.take_profit,
+                    "risk_reward": touch.risk_reward, "setup": touch.bar_time,
+                    "setup_id": touch.setup_id,
+                })
+                self.notifier.send(format_live_touch(touch))
+            time.sleep(chunk)
 
     def run_forever(self, max_passes: int | None = None) -> list[SymbolOutcome]:
         """Loop passes until stopped, returning the outcomes of the last pass.
@@ -376,7 +570,7 @@ class Runner:
                     break
                 delay = max(1.0, self.seconds_until_next_close())
                 LOGGER.debug("sleeping %.1fs", delay)
-                time.sleep(delay)
+                self._sleep_with_live_checks(delay)
         except KeyboardInterrupt:
             LOGGER.info("interrupted after %s pass(es), shutting down", passes)
         finally:

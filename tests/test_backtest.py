@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import numpy as np
@@ -13,6 +14,7 @@ import pytest
 
 from forexpert.backtest import (
     BacktestResult,
+    CostModel,
     SimulatedTrade,
     aggregate,
     collect_signals,
@@ -20,7 +22,7 @@ from forexpert.backtest import (
     simulate_trade,
 )
 from forexpert.data.base import OHLCV_COLUMNS
-from forexpert.settings import SymbolConfig, load_config
+from forexpert.settings import AtrParams, IndicatorParams, SymbolConfig, load_config
 
 ENTRY = 100.0
 SL = 99.0
@@ -125,6 +127,31 @@ def test_sell_direction_is_mirrored() -> None:
     assert trade.outcome == "tp"
     assert trade.exit_price == pytest.approx(98.5)
     assert trade.r_multiple == pytest.approx(1.5)
+
+
+def test_costs_are_charged_on_both_fills() -> None:
+    candles = frame([(100.0, 100.2, 99.8, 100.0), (100.0, 102.0, 99.9, 101.8)])
+    gross = simulate_trade(make_signal(), candles)
+    net = simulate_trade(
+        make_signal(), candles, costs=CostModel(spread=0.02, slippage=0.01)
+    )
+
+    assert net.outcome == gross.outcome
+    assert net.exit_price == pytest.approx(TP - 0.02)
+    # 0.02 spread (0.01 per fill) + 0.01 slippage per fill = 0.02 per fill
+    assert net.r_multiple == pytest.approx(gross.r_multiple - 0.04)
+
+
+def test_commission_is_charged_in_r_units() -> None:
+    candles = frame([(100.0, 100.2, 99.8, 100.0), (100.0, 102.0, 99.9, 101.8)])
+    trade = simulate_trade(
+        make_signal(),
+        candles,
+        costs=CostModel(commission_per_lot=5.0, contract_size=100_000.0),
+    )
+
+    # 1.0 of stop distance risks 100000 per lot, so 5 is 0.00005R
+    assert trade.r_multiple == pytest.approx(1.5 - 5.0 / 100_000.0)
 
 
 def test_trade_running_at_the_end_of_the_data_stays_open() -> None:
@@ -261,6 +288,54 @@ def test_collect_signals_replays_the_live_pipeline() -> None:
     assert len({s.signal_id for s in signals}) == len(signals)  # ids are unique
     times = [s.bar_time for s in signals]
     assert times == sorted(times)  # collected oldest first
+
+
+def test_run_backtest_filters_by_start_date() -> None:
+    config = load_config()
+    symbol = symbol_config()
+    frame = synthetic_candles()
+
+    full = run_backtest(frame, symbol, config)
+    late = pd.Timestamp(frame.index[-1]) + pd.Timedelta(1, unit="D")
+    filtered = run_backtest(frame, symbol, config, start=late)
+
+    assert full.signals
+    assert filtered.signals == []
+
+
+def test_backtest_uses_the_profile_atr_multipliers() -> None:
+    """The live runner honours atr.sl/tp multipliers; the backtest must too."""
+    config = load_config()
+    symbol = replace(
+        symbol_config(),
+        params=IndicatorParams(
+            atr=AtrParams(sl_multiplier=1.0, tp_multiplier=1.0, length=14)
+        ),
+    )
+    signals = collect_signals(synthetic_candles(), symbol, config)
+    assert signals
+    assert all(abs(signal.risk_reward - 1.0) < 1e-9 for signal in signals)
+
+
+def test_collect_signals_uses_the_symbol_strategy(monkeypatch) -> None:
+    """A per-symbol `strategy:` override must reach `compute_indicators`."""
+    from forexpert.backtest import engine
+
+    config = load_config()
+    symbol = replace(
+        symbol_config(), strategy=replace(config.strategy, touch_line="ml_output")
+    )
+    seen: dict[str, object] = {}
+    real = engine.compute_indicators
+
+    def spy(frame, params, touch_line=None):  # noqa: ANN001 - test double
+        seen["touch_line"] = touch_line
+        return real(frame, params, touch_line=touch_line)
+
+    monkeypatch.setattr(engine, "compute_indicators", spy)
+    collect_signals(synthetic_candles(), symbol, config)
+
+    assert seen["touch_line"] == "ml_output"
 
 
 def test_run_backtest_simulates_every_signal_it_found() -> None:

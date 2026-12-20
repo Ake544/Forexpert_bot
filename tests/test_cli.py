@@ -83,6 +83,49 @@ def test_backtest_json_is_machine_readable(capsys, offline_sources) -> None:
     assert {"signals", "closed", "win_rate", "total_r"} <= payload["total"].keys()
 
 
+def test_backtest_spread_flag_reduces_total_r(capsys, offline_sources) -> None:
+    base_code = cli.main(["backtest", "--symbol", "EURCHF", "--bars", "600", "--json"])
+    base = json.loads(capsys.readouterr().out)
+    assert base_code == 0 and base["total"]["signals"] > 0
+
+    code = cli.main(
+        ["backtest", "--symbol", "EURCHF", "--bars", "600", "--json",
+         "--spread", "0.0005"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert payload["costs"]["spread"] == 0.0005
+    assert payload["total"]["signals"] == base["total"]["signals"]
+    assert payload["total"]["total_r"] < base["total"]["total_r"]
+
+
+def test_archive_writes_a_replayable_csv(tmp_path, capsys, offline_sources) -> None:
+    from forexpert.data.csv_source import CsvSource
+
+    csv_dir = tmp_path / "csv"
+    path = _write_config(
+        tmp_path,
+        f"data:\n  csv:\n    directory: {csv_dir.as_posix()}\n"
+        "symbols:\n"
+        "  - {symbol: EURCHF, timeframe: 4h, provider: mt5, profile: default}\n",
+    )
+    code = cli.main(["-c", path, "archive", "--bars", "50"])
+    out = capsys.readouterr().out
+
+    assert code == 0
+    archived = csv_dir / "EURCHF_4h.csv"
+    assert archived.is_file()
+    assert archived.read_text(encoding="utf-8").splitlines()[0] == (
+        "time,open,high,low,close,volume"
+    )
+    assert "archived" in out
+
+    reloaded = CsvSource({}, root=csv_dir).fetch("EURCHF", "4h", 50)
+    assert len(reloaded) == 50
+    assert list(reloaded.columns) == ["open", "high", "low", "close", "volume"]
+
+
 def test_explicit_symbol_selects_a_disabled_pair() -> None:
     """An explicit --symbol reaches disabled pairs; the default set does not."""
     config = cli.load_config()
@@ -168,3 +211,62 @@ def test_doctor_warns_but_passes_without_a_notifier(tmp_path, capsys) -> None:
     assert code == 0
     assert "WARN" in out
     assert "no notifier enabled" in out
+
+
+def test_doctor_passes_with_a_free_lock_path(tmp_path, capsys) -> None:
+    db = tmp_path / "f.sqlite"
+    path = _write_config(
+        tmp_path,
+        f"runtime:\n  db_path: {db.as_posix()}\n"
+        "symbols:\n"
+        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+    )
+    code = cli.main(["-c", path, "doctor"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "lock" in out and "PASS" in out
+
+
+def test_doctor_warns_when_another_instance_holds_the_lock(tmp_path, capsys) -> None:
+    from forexpert.lock import SingleInstance
+
+    db = tmp_path / "f.sqlite"
+    path = _write_config(
+        tmp_path,
+        f"runtime:\n  db_path: {db.as_posix()}\n"
+        "symbols:\n"
+        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+    )
+    holder = SingleInstance(db.with_suffix(".lock"))
+    assert holder.acquire() is True
+    try:
+        code = cli.main(["-c", path, "doctor"])
+    finally:
+        holder.release()
+
+    out = capsys.readouterr().out
+    assert code == 0  # a running instance is a warning, not a failed preflight
+    assert "WARN" in out
+    assert "another forexpert run" in out
+
+
+def test_run_refuses_when_another_instance_holds_the_lock(tmp_path, capsys) -> None:
+    from forexpert.lock import SingleInstance
+
+    db = tmp_path / "f.sqlite"
+    path = _write_config(
+        tmp_path,
+        f"runtime:\n  db_path: {db.as_posix()}\n"
+        "symbols:\n"
+        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+    )
+    holder = SingleInstance(db.with_suffix(".lock"))
+    assert holder.acquire() is True
+    try:
+        code = cli.main(["-c", path, "run", "--once"])
+    finally:
+        holder.release()
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "already active" in out

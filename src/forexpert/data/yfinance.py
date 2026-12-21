@@ -52,12 +52,16 @@ class YFinanceSource:
         return self._limiter
 
     def _yahoo_symbol(self, symbol: str) -> str:
-        """Convert ``BTCUSDT`` -> ``BTC-USD`` for Yahoo Finance."""
+        """Convert symbol for Yahoo Finance.
+
+        Crypto: ``BTCUSDT`` -> ``BTC-USD``
+        FX: ``EURUSD`` -> ``EURUSD=X``, ``AUDEUR`` -> ``AUDEUR=X``
+        """
         s = symbol.strip().upper()
         if s.endswith("USDT"):
             return s[:-4] + "-USD"
-        if s.endswith("USD"):
-            return s[:-3] + "-USD"
+        if not s.endswith("=X") and not s.endswith("-USD"):
+            return s + "=X"
         return s
 
     def fetch(

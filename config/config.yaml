@@ -132,17 +132,15 @@ profiles:
 #      strategy: {touch_line: ml_output}}
 # ---------------------------------------------------------------------------
 symbols:
-  # All pairs on Yahoo Finance (free, headless, no terminal).
-  # Caveat: Yahoo Finance returns null volume for spot FX, so ML-VWAP on FX
-  # pairs becomes close-weighted instead of truly volume-weighted. BTCUSDT
-  # has real volume.
-  - {symbol: NZDCAD, timeframe: 1d, provider: yfinance, profile: default, enabled: false}  # kept disabled for the disabled-pair CLI test
+  # The 10 enabled pairs from trading strategy.docx (all 4h).
+  # NZDCAD 1d kept disabled as a disabled-pair test fixture.
+  - {symbol: NZDCAD, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
   - {symbol: CHFJPY, timeframe: 4h, provider: yfinance, profile: ml350, enabled: true}
-  - {symbol: EURCHF, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
+  - {symbol: EURCHF, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
   - {symbol: GBPJPY, timeframe: 4h, provider: yfinance, profile: ml350, enabled: true}
-  - {symbol: CADJPY, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
+  - {symbol: CADJPY, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
   - {symbol: CADJPY, timeframe: 4h, provider: yfinance, profile: default, enabled: true}
-  - {symbol: AUDCHF, timeframe: 1d, provider: yfinance, profile: tm_sma200, enabled: true}
+  - {symbol: AUDCHF, timeframe: 1d, provider: yfinance, profile: tm_sma200, enabled: false}
   - {symbol: AUDGBP, timeframe: 4h, provider: yfinance, profile: default, enabled: true, strategy: {touch_line: ml_output}}
   - {symbol: BTCUSDT, timeframe: 4h, provider: yfinance, profile: default, enabled: true}
   - {symbol: EURNZD, timeframe: 4h, provider: yfinance, profile: ml350, enabled: true}
@@ -150,11 +148,11 @@ symbols:
   - {symbol: AUDCAD, timeframe: 4h, provider: yfinance, profile: default, enabled: true, strategy: {touch_line: ml_output}}
   - {symbol: AUDEUR, timeframe: 4h, provider: yfinance, profile: default, enabled: true, strategy: {touch_line: ml_output}}
   - {symbol: AUDJPY, timeframe: 4h, provider: yfinance, profile: ml350, enabled: true}
-  - {symbol: AUDNZD, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
-  - {symbol: EURCAD, timeframe: 4h, provider: yfinance, profile: ml350, enabled: true}
-  - {symbol: GBPCAD, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
-  - {symbol: AUDEUR, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
-  - {symbol: AUDJPY, timeframe: 1d, provider: yfinance, profile: default, enabled: true}
+  - {symbol: AUDNZD, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
+  - {symbol: EURCAD, timeframe: 4h, provider: yfinance, profile: ml350, enabled: false}
+  - {symbol: GBPCAD, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
+  - {symbol: AUDEUR, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
+  - {symbol: AUDJPY, timeframe: 1d, provider: yfinance, profile: default, enabled: false}
 
 # ---------------------------------------------------------------------------
 # Strategy state machine

@@ -118,4 +118,10 @@ class YFinanceSource:
             )
 
         out = drop_forming_bars(out, timeframe)
+
+        # Sanitize invalid OHLC: Yahoo Finance daily data sometimes returns
+        # high < open/close or low > open/close. Clamp so the invariant holds.
+        out["high"] = out[["high", "open", "close"]].max(axis=1)
+        out["low"] = out[["low", "open", "close"]].min(axis=1)
+
         return out.iloc[-wanted:]

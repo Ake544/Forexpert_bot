@@ -84,11 +84,11 @@ class YFinanceSource:
         frame = frame.rename(columns=str.lower)
         records = [
             {
-                "open": float(r["open"]),
-                "high": float(r["high"]),
-                "low": float(r["low"]),
-                "close": float(r["close"]),
-                "volume": float(r["volume"]) if pd.notna(r["volume"]) else 0.0,
+                "open": float(r.open),
+                "high": float(r.high),
+                "low": float(r.low),
+                "close": float(r.close),
+                "volume": float(r.volume) if pd.notna(r.volume) else 0.0,
             }
             for r in frame.itertuples()
         ]

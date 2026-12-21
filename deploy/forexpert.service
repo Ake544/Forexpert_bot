@@ -1,0 +1,17 @@
+[Unit]
+Description=Forexpert live signal loop
+After=network.target
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/home/administrator/forex_bot
+EnvironmentFile=/home/administrator/forex_bot/config/.env
+ExecStart=/home/administrator/forex_bot/.venv/bin/python -m forexpert run
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

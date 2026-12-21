@@ -28,7 +28,7 @@ class FakeSource:
 def offline_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     frame = synthetic_candles()
     monkeypatch.setattr(
-        cli, "build_sources", lambda data: {"mt5": FakeSource(frame), "binance": FakeSource(frame)}
+        cli, "build_sources", lambda data: {"mt5": FakeSource(frame), "binance": FakeSource(frame), "yfinance": FakeSource(frame)}
     )
 
 

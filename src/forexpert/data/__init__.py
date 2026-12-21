@@ -27,6 +27,7 @@ from .csv_source import CsvSource
 from .dukascopy import DukascopySource, Tick, decode_bi5
 from .mt5_source import Mt5Source, available_symbols
 from .twelve_data import TwelveDataSource
+from .yfinance import YFinanceSource
 
 __all__ = [
     "OHLCV_COLUMNS",
@@ -42,6 +43,7 @@ __all__ = [
     "SymbolNotFound",
     "Tick",
     "TwelveDataSource",
+    "YFinanceSource",
     "available_symbols",
     "build_source",
     "build_sources",
@@ -51,11 +53,16 @@ __all__ = [
     "validate_limit",
 ]
 
-# Default per-minute ceilings: the Twelve Data free tier allows 8/min and Binance
-# public endpoints are far more generous. Dukascopy serves one file per hour, so a
-# higher ceiling plus a few workers still backfills quickly. MT5 reads from the
-# local terminal over IPC — there is no external quota to respect.
-DEFAULT_RPM = {"twelve_data": 8, "binance": 60, "dukascopy": 240, "mt5": 10**9, "csv": 10**9}
+# Default per-minute ceilings: Yahoo Finance is public and rate-limited; MT5 reads
+# from the local terminal over IPC — there is no external quota to respect.
+DEFAULT_RPM = {
+    "twelve_data": 8,
+    "binance": 60,
+    "dukascopy": 240,
+    "mt5": 10**9,
+    "csv": 10**9,
+    "yfinance": 60,
+}
 
 
 def _section(data: Mapping[str, Any], provider: str) -> dict[str, Any]:
@@ -88,6 +95,8 @@ def build_source(provider: str, data: Mapping[str, Any]) -> CandleSource:
         return Mt5Source(_section(data, "mt5"))
     if name == "csv":
         return CsvSource(_section(data, "csv"))
+    if name == "yfinance":
+        return YFinanceSource(_section(data, "yfinance"))
     raise DataError(f"Unknown data provider: {provider!r}")
 
 

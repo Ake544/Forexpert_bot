@@ -249,6 +249,7 @@ _PROVIDER_DEPENDENCIES = {
     "binance": "requests",
     "dukascopy": "requests",
     "mt5": "MetaTrader5",
+    "yfinance": "yfinance",
 }
 
 

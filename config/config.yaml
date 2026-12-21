@@ -47,6 +47,9 @@ data:
       1d: 1d
     limit: 1000
 
+  yfinance:
+    requests_per_minute: 60
+
   dukascopy:
     base_url: https://datafeed.dukascopy.com/datafeed
     price_field: mid              # mid | bid | ask  (tick price used for OHLC)
@@ -140,7 +143,7 @@ symbols:
   - {symbol: CADJPY, timeframe: 4h, provider: mt5, profile: default, enabled: false}
   - {symbol: AUDCHF, timeframe: 1d, provider: mt5, profile: tm_sma200, enabled: false}
   - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default, enabled: false, strategy: {touch_line: ml_output}}
-  - {symbol: BTCUSDT, timeframe: 4h, provider: binance, profile: default, enabled: true}
+  - {symbol: BTCUSDT, timeframe: 4h, provider: yfinance, profile: default, enabled: true}
   - {symbol: EURNZD, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: CADCHF, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: AUDCAD, timeframe: 4h, provider: mt5, profile: default, enabled: false, strategy: {touch_line: ml_output}}

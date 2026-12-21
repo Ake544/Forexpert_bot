@@ -19,7 +19,7 @@ jobs:
       - name: Install dependencies and run tests
         run: |
           pip install -e .
-          pip install pytest
+          pip install pytest yfinance
           python -m pytest -q -W error::DeprecationWarning
 
       - name: Deploy to VPS
@@ -37,7 +37,7 @@ jobs:
           ssh "$VPS_USER@$VPS_HOST" "
             cd /home/administrator/forex_bot &&
             git pull origin main &&
-            source .venv/bin/activate &&
+            source forex_env/bin/activate &&
             pip install -e . &&
             sudo systemctl restart forexpert
           "

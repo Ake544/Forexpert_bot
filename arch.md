@@ -557,28 +557,35 @@ reaches a disabled pair, so a candidate can be tested before enabling it.
 
 `Mt5Source.__init__()` now validates that `mt5.terminal_path` points to an existing file when configured, with a config-directed error message. `connect()` distinguishes "path configured but init failed" (check `terminal_path`) from "no terminal at all" (install MT5). Previously an empty path produced a cryptic `-10003` IPC error.
 
-### 10.3 VPS / Linux deployment
+### 10.3 VPS / Linux deployment (Binance-only)
 
-The repo was developed and tested on Windows, where MT5 installs natively and the `MetaTrader5` Python package imports cleanly.
+The repo runs headless on Linux with **no MetaTrader 5 terminal**. MT5 is disabled
+(`enabled: false` for all MT5 symbols) because Wine triggers MT5's anti-debugger
+and the `MetaTrader5` Python package is Windows-only.
 
-On a **Linux VPS**, MT5 cannot run headlessly under Wine — MetaTrader's anti-debugger detects Wine and aborts with *"A debugger has been found running in your system"*. Even if MT5 launched, `MetaTrader5` is Windows-only and won't import on Linux Python.
+**Binance** (BTCUSDT 4h) is the only live provider — pure HTTPS REST API, no
+terminal, works 24/7 on a Linux VPS.
 
-Options:
-
-| Option | Notes |
+| Component | Linux VPS status |
 |---|---|
-| **Windows** (recommended) | Deploy on Windows or a Windows VPS. MT5 installs natively; `forexpert doctor`/`check`/`run` work as documented. |
-| **CSV provider** | Archive MT5 history from Windows to `data/csv/{SYMBOL}_{tf}.csv` with `forexpert archive`, then point `provider: csv` on Linux. Replay only — no live updates. |
-| **Twelve Data / Binance** | `twelve_data` returns null volume for spot FX (disables volume-weighted ML VWAP). `binance` works for BTCUSDT only. |
+| BTCUSDT candles | `binance` provider, public REST, no API key required |
+| MT5 FX pairs | All `enabled: false` |
+| MT5 terminal | Not needed |
+| Single-instance lock | `data/forexpert.lock` still applies |
+| Scheduled task | Windows only; on Linux use `systemd`, `tmux`, or `nohup` |
 
-If deploying on Windows, register the live loop at logon:
+Run on Linux:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_task.ps1
+```bash
+source .venv/bin/activate
+python -m forexpert doctor   # all checks PASS
+python -m forexpert check    # BTCUSDT healthy
+python -m forexpert run --once
+python -m forexpert run
 ```
 
-The task runs `scripts\run_forexpert.ps1`, which starts MT5 if needed, then runs `python -m forexpert run` under the single-instance lock (`IgnoreNew`).
+No port is opened — only outbound Discord webhooks — so nothing else on the server is affected.
 
 ### 10.4 Test count
 
-294 tests pass (`python -m pytest -q -W error::DeprecationWarning`), covering config, all five candle sources, all ported indicators, the state machine, risk levels, SQLite persistence, the runner, CLI, backtester, single-instance lock, and parity against TradingView.
+294 tests pass (`python -m pytest -q -W error::DeprecationWarning`), covering config, all candle sources (binance, csv), all ported indicators, the state machine, risk levels, SQLite persistence, the runner, CLI, backtester, single-instance lock, and parity against TradingView.

@@ -16,7 +16,7 @@ runtime:
   max_catchup_bars: 20          # on restart, replay at most N missing closed bars
 
 data:
-  provider: mt5                   # twelve_data | binance | dukascopy | mt5 | csv
+  provider: binance               # twelve_data | binance | dukascopy | mt5 | csv
   volume_policy: strict         # strict = never compute VWAP without volume
   request_timeout_seconds: 20
   max_retries: 4
@@ -129,24 +129,23 @@ profiles:
 #      strategy: {touch_line: ml_output}}
 # ---------------------------------------------------------------------------
 symbols:
-  # The 1D entries are DISABLED: the ML-VWAP VWAP is session-anchored, so on a
-  # daily bar a 1D anchor IS the close and the "close beyond the level" candle can
-  # never form. The docx 1D rows need `ml_vwap.anchor: 1M` (monthly): AUDNZD 1D
-  # then reproduces 50.7% vs the doc's 53%. See arch.md "Open".
+  # All MT5 FX pairs DISABLED: MT5 requires a local terminal (Wine blocked on
+  # Linux, anti-debugger detected). Running Binance-only on a headless VPS.
+  # Re-enable an MT5 pair when you have a Windows machine with the terminal.
   - {symbol: NZDCAD, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: CHFJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
+  - {symbol: CHFJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: EURCHF, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: GBPJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
+  - {symbol: GBPJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: CADJPY, timeframe: 1d, provider: mt5, profile: default, enabled: false}
-  - {symbol: CADJPY, timeframe: 4h, provider: mt5, profile: default, enabled: true}
+  - {symbol: CADJPY, timeframe: 4h, provider: mt5, profile: default, enabled: false}
   - {symbol: AUDCHF, timeframe: 1d, provider: mt5, profile: tm_sma200, enabled: false}
-  - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
+  - {symbol: AUDGBP, timeframe: 4h, provider: mt5, profile: default, enabled: false, strategy: {touch_line: ml_output}}
   - {symbol: BTCUSDT, timeframe: 4h, provider: binance, profile: default, enabled: true}
-  - {symbol: EURNZD, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
-  - {symbol: CADCHF, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
-  - {symbol: AUDCAD, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
-  - {symbol: AUDEUR, timeframe: 4h, provider: mt5, profile: default, enabled: true, strategy: {touch_line: ml_output}}
-  - {symbol: AUDJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: true}
+  - {symbol: EURNZD, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
+  - {symbol: CADCHF, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
+  - {symbol: AUDCAD, timeframe: 4h, provider: mt5, profile: default, enabled: false, strategy: {touch_line: ml_output}}
+  - {symbol: AUDEUR, timeframe: 4h, provider: mt5, profile: default, enabled: false, strategy: {touch_line: ml_output}}
+  - {symbol: AUDJPY, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: AUDNZD, timeframe: 1d, provider: mt5, profile: default, enabled: false}
   - {symbol: EURCAD, timeframe: 4h, provider: mt5, profile: ml350, enabled: false}
   - {symbol: GBPCAD, timeframe: 1d, provider: mt5, profile: default, enabled: false}

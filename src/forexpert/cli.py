@@ -294,7 +294,6 @@ def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
         if importlib.util.find_spec(module) is None:
             provider_problems.append(f"{provider} needs '{module}'")
     check("dependencies", provider_problems)
-
     runtime = config.runtime or {}
     path_problems: list[str] = []
     db_problem = _writable(Path(str(runtime.get("db_path", "data/forexpert.sqlite"))))

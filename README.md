@@ -27,29 +27,24 @@ notepad config\.env
 `config\.env` is **git-ignored** — never committed:
 
 ```
-MT5_LOGIN=your_demo_login
-MT5_PASSWORD=your_demo_password
-MT5_SERVER=MetaQuotes-Demo
+BINANCE_API_KEY=optional_binance_api_key
 DISCORD_WEBHOOK_URL=your_webhook_url
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
 
-Edit `config/config.yaml` — point `mt5.terminal_path` at your installed `terminal64.exe`:
+Edit `config/config.yaml` — confirm `data.provider: binance` and BTCUSDT is enabled:
 
 ```yaml
-mt5:
-  terminal_path: "C:\Program Files\MetaTrader 5\terminal64.exe"
-  login: ${MT5_LOGIN}
-  password: ${MT5_PASSWORD}
-  server: ${MT5_SERVER}
+data:
+  provider: binance
 ```
 
 ### 3. Preflight
 
 ```powershell
 python -m forexpert doctor   # all checks PASS
-python -m forexpert check    # every symbol healthy, volume yes
+python -m forexpert check    # BTCUSDT healthy, volume yes
 ```
 
 ### 4. Run
@@ -58,11 +53,11 @@ python -m forexpert check    # every symbol healthy, volume yes
 # one pass (smoke test — sends startup alert)
 python -m forexpert run --once
 
-# live loop (wakes at each candle close)
+# live loop (wakes at each 4h candle close)
 python -m forexpert run
 ```
 
-MetaTrader 5 must be running (logged into the demo account) while `forexpert run` is active.
+No MetaTrader 5 terminal needed — Binance is a pure HTTP REST API, runs headless on Linux 24/7.
 
 ## Commands
 

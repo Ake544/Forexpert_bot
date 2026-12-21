@@ -246,7 +246,8 @@ class DukascopySource:
         moment = now if now is not None else pd.Timestamp.now(tz="UTC")
 
         # Start at the open of the oldest bar we need, minus padding.
-        newest_closed_open = moment.floor(timeframe) - duration
+        floor_tf = timeframe.replace("d", "D").replace("w", "W")
+        newest_closed_open = moment.floor(floor_tf) - duration
         window_start = (
             newest_closed_open
             - duration * (wanted - 1)

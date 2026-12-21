@@ -204,7 +204,7 @@ def test_doctor_warns_but_passes_without_a_notifier(tmp_path, capsys) -> None:
     path = _write_config(
         tmp_path,
         "symbols:\n"
-        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+        "  - {symbol: EURUSD, timeframe: 4h, provider: yfinance, profile: default}\n",
     )
     code = cli.main(["-c", path, "doctor"])
     out = capsys.readouterr().out
@@ -219,7 +219,7 @@ def test_doctor_passes_with_a_free_lock_path(tmp_path, capsys) -> None:
         tmp_path,
         f"runtime:\n  db_path: {db.as_posix()}\n"
         "symbols:\n"
-        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+        "  - {symbol: EURUSD, timeframe: 4h, provider: yfinance, profile: default}\n",
     )
     code = cli.main(["-c", path, "doctor"])
     out = capsys.readouterr().out
@@ -235,7 +235,7 @@ def test_doctor_warns_when_another_instance_holds_the_lock(tmp_path, capsys) -> 
         tmp_path,
         f"runtime:\n  db_path: {db.as_posix()}\n"
         "symbols:\n"
-        "  - {symbol: EURUSD, timeframe: 4h, provider: mt5, profile: default}\n",
+        "  - {symbol: EURUSD, timeframe: 4h, provider: yfinance, profile: default}\n",
     )
     holder = SingleInstance(db.with_suffix(".lock"))
     assert holder.acquire() is True

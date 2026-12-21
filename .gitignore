@@ -6,7 +6,7 @@ venv/
 *.egg-info/
 build/
 dist/
-data/
+/data/
 config/.env
 .env
 logs/
